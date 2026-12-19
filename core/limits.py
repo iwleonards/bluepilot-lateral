@@ -530,6 +530,24 @@ def fit_path(curvature: float, path_angle: float, w: Window, path_angle_on: bool
 
   low, high = _pa_bounds(curvature_can)
 
+  # Proactive lookahead deadlock prevention: when c2 wants to grow toward the cap (or is already capped by
+  # wide.path_angle), pre-reserve one c2 rate step for the next frame so wide.path_angle clears cap room smoothly
+  # every frame instead of deadlocking c2 against panda's Copies ceiling or ping-ponging every other frame.
+  c2_step = max(w.curvature_frame, 1.0)  # one module curvature step, wire steps (at least 1)
+  c2_ceiling = min(w.cap, w.curvature_max)  # highest c2 allowed by lateral-accel cap and wire/curve limit, wire steps
+  c2_blocked_pos = (curvature > narrow.curvature_high and wide.path_angle_high > 0.
+                    and math.floor(w.cap - g * wide.path_angle_high) < min(round(curvature), jerk_high, w.curvature_max))
+  if c2_blocked_pos or (path_angle > 0. and curvature > 0. and curvature_can < c2_ceiling):  # positive side still climbing:
+    next_c2 = min(curvature_can + c2_step, c2_ceiling)  # reserve room for next frame's c2 step, wire steps
+    ycap = max(0, math.floor((w.cap - next_c2) / g))  # highest c1 that leaves room for next_c2 under w.cap, wire steps
+    high = min(high, max(low, ycap))  # keep within implied jerk floor so panda accepts every frame
+  c2_blocked_neg = (curvature < narrow.curvature_low and wide.path_angle_low < 0.
+                    and math.ceil(-w.cap - g * wide.path_angle_low) > max(round(curvature), jerk_low, -w.curvature_max))
+  if c2_blocked_neg or (path_angle < 0. and curvature < 0. and curvature_can > -c2_ceiling):  # symmetric on negative side:
+    next_c2 = max(curvature_can - c2_step, -c2_ceiling)  # reserve room for next frame's negative c2 step, wire steps
+    yfloor = min(0, math.ceil((-w.cap - next_c2) / g))  # lowest c1 that leaves room for next_c2 above -w.cap, wire steps
+    low = max(low, min(high, yfloor))  # keep within implied jerk ceiling so panda accepts every frame
+
   # 2D nearest-lattice quantization: at highway speeds where path_angle == 0 and 0.5 < comp_gain <= 0.85,
   # 1D round-c2-then-residual-to-c1 jumps backwards across half-integer c2 boundaries (e.g. +0.732 -> +0.268 across
   # +0.50 at comp_gain=0.732). Searching the 4 enclosing lattice points {floor(c2), ceil(c2)} x {-1, 0, +1} inside
